@@ -187,13 +187,12 @@ test('preset 覆盖恰好是 standard/ptc/cordis，且启用 tool-bash、禁用 
   }
 })
 
-test('preset 快照是目标版本（0.2.2-rc.5 安装）的特征内容（版本指纹，升级 DSH 时按 AGENTS.md §8 同步）', () => {
-  // 0.2.2 reshaped the shipped presets (list-agents folded into
-  // tool-subagent-control, modelSelectionSettings became modelSelection +
-  // modelDiscovery, ptc switched to tool-executor-ptc, plugin-market /
-  // tool-fs applyPatch) and rc.3 adds tool-office, standard's
-  // skill-filesystem customSkillDirs, interrupt:false on tool-subagent-control
-  // and the cordis persona sentence.
+test('preset 快照是目标版本（0.3.0-rc.1 安装）的特征内容（版本指纹，升级 DSH 时按 AGENTS.md §8 同步）', () => {
+  // 0.3.0-rc.1 is a minor upgrade of the shipped presets: tool-office is
+  // replaced by tool-document, standard/cordis gain tool-cordis, ptc switches
+  // from tool-executor-ptc to tool-registry-ptc, tool-fs loses applyPatch, and
+  // cordis restricts tool-skill through excludedSkills. The delegation shape
+  // (tool-subagent-control + modelSelection/modelDiscovery) is unchanged.
   for (const preset of COVERED_PRESETS) {
     const row = presetRow(readPatchRows(), preset)
     const delegation = row.config.plugins.find(plugin => plugin?.id === 'delegation')
@@ -201,10 +200,10 @@ test('preset 快照是目标版本（0.2.2-rc.5 安装）的特征内容（版�
     const control = delegation.config.find(plugin => plugin?.id === 'tool-subagent-control')
     assert.ok(control, `preset ${preset}: delegation must contain tool-subagent-control`)
     assert.equal(control.name, '@deepseek-ai/dsh-tool-subagent-control')
-    assert.equal(control.config.interrupt, false, `preset ${preset}: 0.2.2-rc.5 disables subagent interrupt`)
+    assert.equal(control.config.interrupt, false, `preset ${preset}: target disables subagent interrupt`)
     assert.ok(
       !delegation.config.some(plugin => plugin?.id === 'tool-subagent-list-agents'),
-      `preset ${preset}: 0.2.2-rc.1 removes the separate list-agents row`,
+      `preset ${preset}: the separate list-agents row stays folded into tool-subagent-control`,
     )
     const subagent = delegation.config.find(plugin => plugin?.id === 'tool-subagent')
     assert.equal(subagent.config.modelSelection, true, `preset ${preset}: target uses modelSelection`)
@@ -212,48 +211,66 @@ test('preset 快照是目标版本（0.2.2-rc.5 安装）的特征内容（版�
     assert.equal(subagent.config.modelSelectionSettings, undefined, `preset ${preset}: legacy modelSelectionSettings is gone`)
   }
   const ptc = presetRow(readPatchRows(), 'ptc')
-  assert.ok(pluginRow(ptc, 'tool-executor-ptc'), 'preset ptc: target carries tool-executor-ptc')
-  assert.equal(pluginRow(ptc, 'tool-executor-ptc').name, '@deepseek-ai/dsh-tool-executor-ptc')
+  assert.ok(pluginRow(ptc, 'tool-registry-ptc'), 'preset ptc: 0.3.0-rc.1 carries tool-registry-ptc')
+  assert.equal(pluginRow(ptc, 'tool-registry-ptc').name, '@deepseek-ai/dsh-tool-registry-ptc')
+  assert.equal(pluginRow(ptc, 'tool-document').name, '@deepseek-ai/dsh-tool-document', 'preset ptc: 0.3.0-rc.1 adds tool-document')
   assert.ok(
     !ptc.config.plugins.some(plugin => plugin?.id === 'tool-presentation'),
-    'preset ptc: tool-presentation is gone in 0.2.2-rc.1',
+    'preset ptc: tool-presentation stays removed',
   )
-  assert.equal(pluginRow(ptc, 'tool-office').name, '@deepseek-ai/dsh-tool-office', 'preset ptc: rc.3 adds tool-office')
+  assert.ok(
+    !ptc.config.plugins.some(plugin => plugin?.id === 'tool-executor-ptc'),
+    'preset ptc: tool-executor-ptc is gone in 0.3.0-rc.1',
+  )
+  assert.ok(
+    !ptc.config.plugins.some(plugin => plugin?.id === 'tool-office'),
+    'preset ptc: tool-office is gone in 0.3.0-rc.1',
+  )
   const standard = presetRow(readPatchRows(), 'standard')
   assert.ok(
     isJsExpression(pluginRow(standard, 'tool-plugin-manager').disabled),
-    'target standard now gates plugin-manager on profileContext',
+    'target standard gates plugin-manager on profileContext',
   )
-  assert.equal(pluginRow(standard, 'tool-fs').config.applyPatch, false)
+  assert.equal(pluginRow(standard, 'tool-document').name, '@deepseek-ai/dsh-tool-document', 'preset standard: 0.3.0-rc.1 adds tool-document')
+  assert.equal(pluginRow(standard, 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis', 'preset standard: 0.3.0-rc.1 adds tool-cordis')
+  assert.equal(pluginRow(standard, 'tool-fs').config?.applyPatch, undefined, 'preset standard: applyPatch is gone in 0.3.0-rc.1')
+  assert.ok(
+    !standard.config.plugins.some(plugin => plugin?.id === 'tool-office'),
+    'preset standard: tool-office is gone in 0.3.0-rc.1',
+  )
   assert.equal(pluginRow(standard, 'tool-plugin-market').disabled, true)
-  assert.equal(pluginRow(standard, 'tool-office').name, '@deepseek-ai/dsh-tool-office', 'preset standard: rc.3 adds tool-office')
-  // rc.3 moved the agent-preset skills directory into standard's skill-filesystem.
+  // The agent-preset skills directory remains in standard's skill-filesystem.
   const shippedSkill = pluginRow(standard, 'skill-filesystem')
   assert.ok(Array.isArray(shippedSkill.config.customSkillDirs))
   assert.ok(isJsExpression(shippedSkill.config.customSkillDirs[0]))
   assert.match(shippedSkill.config.customSkillDirs[0].expression, /dsh-agent-preset\/package\.json/u)
   const cordis = presetRow(readPatchRows(), 'cordis')
   assert.ok(pluginRow(cordis, 'tool-cordis'), 'preset cordis: target carries tool-cordis')
+  assert.deepEqual(pluginRow(cordis, 'tool-skill').config.excludedSkills, ['official-plugins', 'personalized-pages'])
   assert.match(
     pluginRow(cordis, 'persona').config.prefix,
     /You help the user customize DeepSeek Harness itself\./u,
-    'preset cordis: rc.3 changes the persona sentence',
+    'preset cordis: persona sentence is unchanged',
   )
 })
 
 test('!!js 表达式原样保留（plugin-manager、skill-filesystem）', () => {
   const rows = readPatchRows()
 
-  // 0.2.2-rc.1: standard and cordis gate plugin-manager on profileContext; ptc keeps a literal true.
+  // 0.3.0-rc.1: all three presets gate plugin-manager on profileContext.
   const manager = pluginRow(presetRow(rows, 'cordis'), 'tool-plugin-manager')
   assert.ok(isJsExpression(manager.disabled), 'preset cordis: tool-plugin-manager 的条件必须是 !!js 表达式')
   assert.equal(manager.disabled.expression, "!ctx.get('profileContext')")
   assert.equal(
     pluginRow(presetRow(rows, 'standard'), 'tool-plugin-manager').disabled.expression,
     "!ctx.get('profileContext')",
-    'preset standard: 0.2.2-rc.1 gates plugin-manager on profileContext too',
+    'preset standard: gates plugin-manager on profileContext too',
   )
-  assert.equal(pluginRow(presetRow(rows, 'ptc'), 'tool-plugin-manager').disabled, true)
+  assert.equal(
+    pluginRow(presetRow(rows, 'ptc'), 'tool-plugin-manager').disabled.expression,
+    "!ctx.get('profileContext')",
+    'preset ptc: 0.3.0-rc.1 gates plugin-manager on profileContext as well',
+  )
 
   // The gnarliest expression: a `!!js` sequence item under config.customSkillDirs
   // (cordis and, since 0.2.2-rc.5, standard).

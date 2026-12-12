@@ -150,6 +150,38 @@ test('execute spawns a native bash with -lc, terminal overrides and the DSH env'
   assert.equal(result.exitCode, 0)
 })
 
+test('execute heals a GBK stream tail to UTF-8 from the captured raw collector', async () => {
+  const ctx = new Context()
+  ctx.provide('systemPrompt', { section: () => () => {}, getSectionOrder: () => 1000 })
+  ctx.provide('sandboxPolicy', { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write', workspaceRoot: process.cwd() }) })
+  const gbk = Uint8Array.from([0xc4, 0xe3, 0xba, 0xc3]) // 你好
+  const reader = {
+    readFrom: () => ({ text: Buffer.from(gbk).toString('utf8'), lossy: false, nextOffset: gbk.length }),
+    snapshot: () => ({ bytes: gbk, totalBytes: gbk.length }),
+  }
+  ctx.provide('subprocess', {
+    spawn() {
+      return {
+        done: Promise.resolve({ exitCode: 0, signal: null }),
+        collected: { stdout: reader, stderr: reader },
+        terminate() {},
+      }
+    },
+  })
+  await ctx.plugin(VsshellBashExecutor, {
+    source: 'custom',
+    bashPath: 'C:\\tools\\bash.exe',
+    verify: false,
+  })
+  const execution = await ctx.shell.execute(ctx.shell.resolve({ command: 'print-gbk' }))
+  assert.equal(execution.observed.stdout.readFrom(0).text, '你好')
+  assert.equal(execution.observed.stderr.readFrom(0).text, '你好')
+  const result = await execution.result()
+  assert.equal(result.stdout.text, '你好')
+  assert.equal(result.stderr.text, '你好')
+  assert.equal(result.exitCode, 0)
+})
+
 test('execute routes WSL through wsl.exe and forwards WSLENV + WSL_UTF8', async () => {
   const { ctx, spawns } = spawnCapturingHost()
   await ctx.plugin(VsshellBashExecutor, {

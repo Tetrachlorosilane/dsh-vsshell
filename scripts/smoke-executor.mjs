@@ -88,6 +88,19 @@ try {
   const managed = await run(ctx, { command: 'printf "%s\\n" "${DSH_PROBE:-missing}"', dshEnv: { DSH_PROBE: 'dsh-env-ok' } })
   check('DSH_* env reaches the shell', managed.stdout.text.trim() === 'dsh-env-ok', JSON.stringify(managed.stdout.text))
 
+  // Dynamic per-call encoding detection: the same executor must heal different
+  // encodings on different calls/streams.
+  const gbk = await run(ctx, { command: "printf '\\xc4\\xe3\\xba\\xc3'" })
+  check('GBK stdout decoded to UTF-8', gbk.stdout.text === '你好', JSON.stringify(gbk.stdout.text))
+  const utf16 = await run(ctx, { command: "printf '\\xff\\xfe\\x60\\x4f\\x7d\\x59' >&2" })
+  check('UTF-16 stderr decoded to UTF-8', utf16.stderr.text === '你好', JSON.stringify(utf16.stderr.text))
+  const mixed = await run(ctx, { command: "printf 'plain-utf8\\n'; printf '\\xc4\\xe3\\xba\\xc3' >&2" })
+  check(
+    'UTF-8 stdout and GBK stderr decode independently',
+    mixed.stdout.text.trim() === 'plain-utf8' && mixed.stderr.text === '你好',
+    JSON.stringify({ stdout: mixed.stdout.text, stderr: mixed.stderr.text }),
+  )
+
   const slow = await run(ctx, { command: 'sleep 5', timeoutMs: 400 })
   check('timeout is classified', slow.timedOut === true, JSON.stringify({ timedOut: slow.timedOut, exitCode: slow.exitCode }))
 
@@ -95,6 +108,12 @@ try {
   const handle = await ctx.shell.execute(background)
   const backgroundResult = await handle.result()
   check('background job runs', backgroundResult.stdout.text.trim() === 'background-ok', JSON.stringify(backgroundResult.stdout.text))
+
+  const backgroundGbk = ctx.shell.resolve({ command: "printf '\\xc4\\xe3\\xba\\xc3'", onExpiry: 'none' })
+  const backgroundGbkHandle = await ctx.shell.execute(backgroundGbk)
+  await backgroundGbkHandle.done
+  const backgroundGbkRead = backgroundGbkHandle.observed.stdout.readFrom(0)
+  check('background GBK observed output decoded to UTF-8', backgroundGbkRead.text === '你好', JSON.stringify(backgroundGbkRead.text))
 } catch (error) {
   failures.push('executor threw')
   console.error('FAIL executor threw:', error instanceof Error ? error.message : error)

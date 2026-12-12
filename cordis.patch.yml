@@ -9,7 +9,7 @@
 # 2) preset 层：整份覆盖 shipped preset 的 config.plugins —— tool-bash 启用、tool-pwsh 禁用。
 #    覆盖是快照：DSH 升级后必须更新 presets/ 快照并重新生成 + diff（docs/design.md §8 / §10）。
 # 3) preset-minimal 不覆盖：它走 persistent-shell（tool-bash-persistent + PTY terminal-bash）这条不同的 seam，v1 不支持。
-# 目标 DSH 版本：0.2.2-rc.5；preset 快照来源：presets
+# 目标 DSH 版本：0.3.0-rc.1；preset 快照来源：presets
 
 # ---- host 层 ----
 - id: pwsh-sandbox
@@ -31,8 +31,8 @@
       disabled: !!js "process.platform !== 'win32'"
       config: {}
 
-# ---- preset 覆盖（快照自 presets/*.patch.yml，目标 DSH 0.2.2-rc.5）----
-# preset standard <- presets/standard.patch.yml (DSH 0.2.2-rc.5)
+# ---- preset 覆盖（快照自 presets/*.patch.yml，目标 DSH 0.3.0-rc.1）----
+# preset standard <- presets/standard.patch.yml (DSH 0.3.0-rc.1)
 - id: preset-standard
   name: '@deepseek-ai/dsh-agent-preset'
   config:
@@ -56,8 +56,6 @@
         disabled: true
       - id: tool-fs
         name: '@deepseek-ai/dsh-tool-fs'
-        config:
-          applyPatch: false
       - id: tool-fs-search
         name: '@deepseek-ai/dsh-tool-fs-search'
         config:
@@ -154,10 +152,12 @@
         config:
           fetch: true
           searchTimeoutMs: 60000
+      - id: tool-cordis
+        name: '@deepseek-ai/dsh-tool-cordis'
       - id: present
         name: '@deepseek-ai/dsh-tool-present'
-      - id: tool-office
-        name: '@deepseek-ai/dsh-tool-office'
+      - id: tool-document
+        name: '@deepseek-ai/dsh-tool-document'
       - id: tool-plugin-manager
         name: '@deepseek-ai/dsh-plugin-manager/tools'
         disabled: !!js "!ctx.get('profileContext')"
@@ -165,12 +165,12 @@
         name: '@deepseek-ai/dsh-plugin-market/tools'
         disabled: true
 
-# preset ptc <- presets/ptc.patch.yml (DSH 0.2.2-rc.5)
+# preset ptc <- presets/ptc.patch.yml (DSH 0.3.0-rc.1)
 - id: preset-ptc
   name: '@deepseek-ai/dsh-agent-preset'
   config:
     id: ptc
-    order: 2
+    order: 3
     plugins:
       - id: persona
         name: '@deepseek-ai/dsh-persona'
@@ -189,8 +189,6 @@
         disabled: true
       - id: tool-fs
         name: '@deepseek-ai/dsh-tool-fs'
-        config:
-          applyPatch: false
       - id: tool-fs-search
         name: '@deepseek-ai/dsh-tool-fs-search'
         config:
@@ -201,6 +199,9 @@
         name: '@deepseek-ai/dsh-tool-schedule'
       - id: skill-filesystem
         name: '@deepseek-ai/dsh-skill-filesystem'
+        config:
+          customSkillDirs:
+            - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
       - id: tool-skill
         name: '@deepseek-ai/dsh-tool-skill'
       - id: command-goal
@@ -286,25 +287,25 @@
         config:
           fetch: true
           searchTimeoutMs: 60000
-      - id: tool-executor-ptc
-        name: '@deepseek-ai/dsh-tool-executor-ptc'
+      - id: tool-registry-ptc
+        name: '@deepseek-ai/dsh-tool-registry-ptc'
       - id: present
         name: '@deepseek-ai/dsh-tool-present'
-      - id: tool-office
-        name: '@deepseek-ai/dsh-tool-office'
+      - id: tool-document
+        name: '@deepseek-ai/dsh-tool-document'
       - id: tool-plugin-manager
         name: '@deepseek-ai/dsh-plugin-manager/tools'
-        disabled: true
+        disabled: !!js "!ctx.get('profileContext')"
       - id: tool-plugin-market
         name: '@deepseek-ai/dsh-plugin-market/tools'
         disabled: true
 
-# preset cordis <- presets/cordis.patch.yml (DSH 0.2.2-rc.5)
+# preset cordis <- presets/cordis.patch.yml (DSH 0.3.0-rc.1)
 - id: preset-cordis
   name: '@deepseek-ai/dsh-agent-preset'
   config:
     id: cordis
-    order: 4
+    order: 5
     plugins:
       - id: persona
         name: '@deepseek-ai/dsh-persona'
@@ -323,8 +324,6 @@
         disabled: true
       - id: tool-fs
         name: '@deepseek-ai/dsh-tool-fs'
-        config:
-          applyPatch: false
       - id: tool-fs-search
         name: '@deepseek-ai/dsh-tool-fs-search'
         config:
@@ -423,6 +422,10 @@
             - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
       - id: tool-skill
         name: '@deepseek-ai/dsh-tool-skill'
+        config:
+          excludedSkills:
+            - official-plugins
+            - personalized-pages
       - id: present
         name: '@deepseek-ai/dsh-tool-present'
       - id: tool-plugin-manager

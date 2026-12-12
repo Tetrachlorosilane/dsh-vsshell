@@ -11,11 +11,12 @@
 ## 1. 这个仓库是干什么的（一句话架构）
 
 本包是 DSH 的 **host 插件**，注册 `ctx.shell`（一个可配置的 bash 执行器），替代 win32 上默认的 pwsh，
-并让内置 `tool-bash` 真正可用。**目标 DSH 版本精确固定为 `0.2.2-rc.5`**（见 §4.8）。
+并让内置 `tool-bash` 真正可用。**目标 DSH 版本精确固定为 `0.3.0-rc.1`**（见 §4.8）。
 
-实现方式：继承 `@deepseek-ai/dsh-bash-local` 的 `LocalBashExecutor`，**只覆盖 `resolve()` 与 `execute()`**
-（外加一次 bash 目标解析与一条 system-prompt section）。子进程生命周期、超时/取消、输出收集与 spill、
-后台任务语义**全部继承父类**，本仓库不重复实现。
+实现方式：继承 `@deepseek-ai/dsh-bash-local` 的 `LocalBashExecutor`，**只覆盖 `resolve()`、`execute()` 与
+`program` getter**（外加一次 bash 目标解析、一条 system-prompt section，以及前台 `result()` / 后台
+`observed` 的编码投影）。子进程生命周期、超时/取消、输出收集与 spill、后台任务语义**全部继承父类**，
+本仓库不重复实现。
 
 `cordis.patch.yml` 是 bundle patch，做五件事：host 层禁用 `pwsh-sandbox` / `tool-pwsh`、host `tool-bash` 常开、
 插入本插件两行（执行器 `dsh-vsshell` + 配置面板 Host 半 `dsh-vsshell/panel`，均**仅 win32**）、
@@ -43,6 +44,9 @@ preset 层（standard / ptc / cordis；agent scope）
 - native bash（Git Bash/Cygwin/自定义）启动时导出 `CHERE_INVOKING=1`：Cygwin 的 `/etc/profile` 否则会把 login shell `cd` 到 `$HOME`，破坏 `workdir`；WSL 启动不带它；
 - `execute()` 通过 `awaitTarget(spec)` 等目标：**等待受本次调用的 `signal` 与前台 `timeoutMs` 约束**
   （超时/取消都会终止等待并给出可用错误），不会让一次慢探测越过调用方的超时；
+- `execute()` 在同步 spawn 窗口内捕获 subprocess handle，随后包装 `result()` 与后台 `observed` 读取器：
+  每次调用、每一路流各自从 collector 的原始 tail 动态检测编码，把 GBK / UTF-16 重解码为 UTF-8
+  （UTF-8、二进制、未知保持原文；见 4.15）；
 - prompt section：`name: 'shell:vsshell'`，`order = getSectionOrder('TOOL_BASH') + 1`，`text` 是快照函数，
   就绪后输出一行 `Shell:`（来源/家族 + **真实调用形态**，含 WSL 的 `-d <distro> --exec bash`）加短路径提示、`DSH_*` 与沙箱事实（最小化原则见 4.12）；
 - `resolve()` 显式把 `sandboxPolicy` 置 `undefined`（丢弃调用方策略，而不是假装执行它）；
@@ -59,6 +63,7 @@ preset 层（standard / ptc / cordis；agent scope）
 | `client.js` | 配置面板 browser half（Module Loader 懒工厂、无构建）：注册 `settings.section`，fetch 上面的路由 | 可改（遵守 §4） |
 | `locale/en.json`、`locale/zh.json`、`icon.svg` | 插件在 Plugin Manager / 设置里的标题、描述与图标 | 可改 |
 | `src/detect.ts` | 纯函数层：候选路径、探测 argv、探测结果解析、目标解析、argv 构造、workdir 翻译、WSL 环境转发、真实 probe 实现 | 可改（遵守 §6） |
+| `src/encoding.ts` | 纯函数层：终端输出编码检测（UTF-8 / UTF-16LE/BE / GBK / 二进制 / 未知）与 UTF-8 重解码 | 可改（遵守 §4.15、§6） |
 | `presets/standard.patch.yml`、`ptc.patch.yml`、`cordis.patch.yml` | **目标版 DSH 的 shipped preset 原文快照**：`gen:patch` 的默认输入 | **禁止改内容**，只在升级时整份替换（§5、§8） |
 | `presets/source.json` | 快照清单：`dshVersion` / `origin` / `extractedAt` / `files` / `sha256` / `notes` | 升级时更新版本、来源与**三份文件的 sha256**（§8） |
 | `scripts/gen-preset-patch.mjs` | 从 `presets/` 快照（或 `--source` 指定的 DSH 源码检出）生成 `cordis.patch.yml`（`gen:patch`） | 可改 |
@@ -67,10 +72,11 @@ preset 层（standard / ptc / cordis；agent scope）
 | `scripts/test.mjs` | 在一个进程内 import 所有 `tests/*.test.mjs`（见 §7 原因） | 可改 |
 | `scripts/smoke-executor.mjs` | 真机冒烟：唯一真正启动 bash 的脚本 | 可改 |
 | `tests/detect.test.mjs` | detect 纯函数单测（`node:test`，注入假 exists/probe） | 可改 |
-| `tests/executor.test.mjs` | 执行器接线单测：裸 cordis Context + 假 `systemPrompt`；假 `subprocess` 既用于"禁止 spawn"断言，也用于捕获 `execute()` 交给底层的 argv/env | 可改 |
-| `tests/patch.test.mjs` | `cordis.patch.yml` 结构 + 目标版本 + 目标版本指纹（当前 0.2.2-rc.5 安装形状）+ 生成物一致性（自包含，不写文件、不起 shell） | 可改，但不要为变绿而放松断言 |
+| `tests/executor.test.mjs` | 执行器接线单测：裸 cordis Context + 假 `systemPrompt`；假 `subprocess` 既用于"禁止 spawn"断言，也用于捕获 `execute()` 交给底层的 argv/env；含 GBK 原始 tail 纠正用例 | 可改 |
+| `tests/encoding.test.mjs` | 编码检测与 UTF-8 重解码单测（GBK / UTF-16LE/BE / UTF-8 / 二进制 / 回退） | 可改 |
+| `tests/patch.test.mjs` | `cordis.patch.yml` 结构 + 目标版本 + 目标版本指纹（当前 0.3.0-rc.1 安装形状）+ 生成物一致性（自包含，不写文件、不起 shell） | 可改，但不要为变绿而放松断言 |
 | `cordis.patch.yml` | **生成物**：host 行 + preset 覆盖，头注释含目标 DSH 版本 | **禁止手改**（§5） |
-| `lib/` | **构建产物**（`tsc` 输出 `index.js` / `detect.js` / `.d.ts`） | 不手改；随仓库提交（§8） |
+| `lib/` | **构建产物**（`tsc` 输出 `index.js` / `detect.js` / `encoding.js` / `panel.js` / `.d.ts`） | 不手改；随仓库提交（§8） |
 | `docs/design.md` | 设计规划与约束，README / AGENTS / 代码的共同事实来源 | 改行为时同步更新 |
 | `scratch/` | 真机探测脚本，不发布 | 可改，不要进构建产物 |
 
@@ -87,7 +93,7 @@ preset 层（standard / ptc / cordis；agent scope）
 | `pnpm run check:patch` | `node scripts/check-patch.mjs [--file <patch.yml>] [--source <preset 快照目录或 DSH 检出>]`：三段 PASS | 改生成器 / 改快照 / 改版本后 |
 | `pnpm run check` | `node scripts/check.mjs`：typecheck → build → `node --check` 产物 → 单测 → patch 校验 | **提交前必跑，必须全绿** |
 | `pnpm run gen:patch` | `node scripts/gen-preset-patch.mjs`，默认 `--source=presets/`（仓库内快照）；也可 `--source <DSH 源码检出>`、`--out <file>`、`--check`（只比较不写，不一致退出码 1） | 改生成逻辑 / 升级 DSH 后（§8） |
-| `pnpm run smoke` | `node scripts/smoke-executor.mjs`：起最小 cordis app，跑 echo/pwd/退出码/双流/`DSH_*`/超时/后台 | 改动执行路径后，**非受限令牌下** |
+| `pnpm run smoke` | `node scripts/smoke-executor.mjs`：起最小 cordis app，跑 echo/pwd/退出码/双流/`DSH_*`/GBK/UTF-16/混合流/超时/后台 | 改动执行路径后，**非受限令牌下** |
 
 脚本名与实际行为一律以 `package.json` 的 `scripts` 为准；本表与之冲突时改本表。
 
@@ -127,7 +133,7 @@ preset 层（standard / ptc / cordis；agent scope）
 | 4.1 | `sandboxMode` getter **必须**返回 `ctx.sandboxPolicy.defaultMode`（构造时捕获），不要改回 `undefined`，也不要硬编码 | `permission-presets` 在 `sandboxMode === undefined` 时拒绝激活（Web 权限预设切换/投影失效，安装结果为 `application: failed`）；该值是部署默认 FILE 策略，不是 bash 的约束能力，因此必须同时保留 prompt/README 的「bash 不设限」披露 |
 | 4.2 | 不复制 `bash-local` 的执行循环 | 父类 `executeArgv()` 已覆盖生命周期/env/输出/截止/取消；复制会与上游漂移，升级时先烂在这里 |
 | 4.3 | 预算字段与上游 schema 逐字段同步 | 见下表；上游变了而这里没跟，配置会静默错位 |
-| 4.4 | 不修改命令输出：禁止过滤/包装 stderr，禁止重写 stdout 文本 | 输出是命令的真实结果。典型例子：`wsl.exe` 在 localhost 代理环境下会打一行警告到 stderr —— 属已知现象，照样透传 |
+| 4.4 | 不修改命令输出语义：禁止过滤/包装 stderr，禁止增删或改写命令产生的文本内容。唯一例外是 4.15 的编码纠正——同一段原始字节换一种解码得到 UTF-8，属于表示层纠正，不是内容改写 | 输出是命令的真实结果。典型例子：`wsl.exe` 在 localhost 代理环境下会打一行警告到 stderr —— 属已知现象，照样透传；编码纠正只改变乱码字符的解码，不隐藏或改写这行警告 |
 | 4.5 | 不伪造 sandbox **执行**能力：`resolve()` 把 `sandboxPolicy` 置 `undefined`；结果不带 `sandbox` facts；prompt section 必须保留「does NOT confine」，并**明确写出 `sandbox_permissions` / `justification` 对 bash 无效**；README 必须有醒目安全提醒。4.1 的声明是组合事实，不是执行承诺 | 沙箱确实没做（用户已确认接受该弱化）。只声明组合所需的部署默认模式可以，但不得让工具结果/文档暗示命令被约束 |
 | 4.6 | 解析失败不阻塞 host 启动，也不静默降级到 pwsh | 失败要进 prompt section 与工具调用错误（含候选与原因），让用户能自己修环境 |
 | 4.7 | 生成物插入的 `dsh-vsshell` 与 `dsh-vsshell-panel` 两行都必须 `disabled: !!js "process.platform !== 'win32'"` | POSIX 上 shipped `bash-sandbox` 已提供 `ctx.shell`，再挂一个 provider 就是重复服务注册；面板也没有可配置的执行器 |
@@ -136,8 +142,9 @@ preset 层（standard / ptc / cordis；agent scope）
 | 4.10 | 等待目标解析必须受本次调用约束（`awaitTarget(spec)`：`signal` + 前台 `timeoutMs`） | 只 `await` 后台 Promise 会让一次冷启动/WSL 慢探测无视调用方的超时与取消；这条曾修过一次，别退回去 |
 | 4.11 | `execute()` 必须先校验 `workdir` 存在（`assertWorkdir`），错误要写明来源/家族/exe 与可接受的 POSIX 前缀；不要让 `spawn ... ENOENT` 裸奔 | 模型分不清 `ENOENT` 是 bash 缺失还是工作目录写错，就无法自行纠正；失败原因必须可读 |
 | 4.12 | **prompt section 最小化**：只放每次调用都需要的差异事实（Shell/invocation、路径提示、`DSH_*`、沙箱事实），**不要重复** tool-bash 原生 description 的内容（fresh shell、用 `workdir` 代替 `cd`）；失败细节只进错误消息；长度上限由 executor 单测断言（ready 状态 ≤ 600 字符） | 该 section 会进入每一轮 system prompt，冗余即持续的上下文负担；失败信息只在真失败时消耗 token 才符合最小原则 |
-| 4.13 | **配置面板只经 `configEditor` 写 profile 用户层**，不要手写 YAML；路由仅同源（`Origin` 校验 + 页面 token，POST 需要 `x-dsh-vsshell-token`）；输入先做引号归一化（单/双/裸值等价，数字/布尔允许带引号字符串）；只改 6 个自定义字段，不动预算键；browser half 保持无构建的 Module Loader 工厂。0.2.2-rc.5 的 `settings.section` 注册契约只含 `id`/`order`/`label`：组件通过 factory 闭包拿 `t`/`ctx`，并用 `ctx.locale.subscribe()` 触发本地化重渲染，不要再传 `locale`/`inject` 注册选项 | 面板是用户直接改运行配置的入口：手写 YAML 会破坏注释/顺序；不校验来源就是任意本地页面可改 shell 路径；引号差异是用户从 patch 复制值时最常见的输入形态；slot 契约变化会让旧注册选项失效 |
+| 4.13 | **配置面板只经 `configEditor` 写 profile 用户层**，不要手写 YAML；路由仅同源（`Origin` 校验 + 页面 token，POST 需要 `x-dsh-vsshell-token`）；输入先做引号归一化（单/双/裸值等价，数字/布尔允许带引号字符串）；只改 6 个自定义字段，不动预算键；browser half 保持无构建的 Module Loader 工厂。0.3.0-rc.1 的 `settings.section` 注册契约只含 `id`/`order`/`label`：组件通过 factory 闭包拿 `t`/`ctx`，并用 `ctx.locale.subscribe()` 触发本地化重渲染，不要再传 `locale`/`inject` 注册选项 | 面板是用户直接改运行配置的入口：手写 YAML 会破坏注释/顺序；不校验来源就是任意本地页面可改 shell 路径；引号差异是用户从 patch 复制值时最常见的输入形态；slot 契约变化会让旧注册选项失效 |
 | 4.14 | **默认导出必须是延迟挂载 wrapper**：`VsshellBashExecutor` 只做 config 校验 + 在 `ctx.shell` 空闲时构造 `VsshellService`；被占用时用 200ms 轮询等待旧 provider 卸载（5s 后 warn 一次），**禁止把 `Service` 子类直接作为默认导出**，也禁止在等待路径里 throw | `plugin_manager install_bundle` 是热安装：新 bundle 叠加时旧 `pwsh-sandbox` 的 `SandboxPwshExecutor` 可能仍占着 `ctx.shell`；Cordis 同一 context 只允许一个 `shell` 服务，直接注册会抛 `service "shell" has been registered`，导致整个 executor 激活失败、连 `pwsh` 也已被 patch 禁用 → 没有任何 shell 工具。回归测试见 `tests/executor.test.mjs` 的 lifecycle 两条用例 |
+| 4.15 | **终端输出编码必须动态检测**：每次调用、stdout/stderr 各自用 collector 的**原始 tail** 检测编码；仅 GBK / UTF-16LE / UTF-16BE 重解码为 UTF-8，UTF-8、二进制、未知保持 collector 原文；不得新增静态 `encoding` 配置，也不得按 `source`、命令名或脚本语言预设编码；前台 `result()` 与后台 `observed` 读取器都套用同一规则；原始字节只能通过同步 spawn 窗口捕获的 subprocess handle 上的 collector snapshot 取得，**不要**为此复制父类执行循环（§4.2） | 同一 bash 下不同脚本/语言（Python、Node、MSYS 工具、Windows 控制台程序）可能输出 GBK、UTF-16 或 UTF-8。固定按 UTF-8 解码会产生 `U+FFFD`，而“按来源猜编码”在混用场景必错。二进制输出必须保持原样，否则 `cat` 图片/可执行文件会被改坏 |
 
 ### 4.3 配置字段同步清单
 
@@ -220,6 +227,9 @@ preset 层（standard / ptc / cordis；agent scope）
   - 纯函数通过参数拿 `env` / `platform` / `exists` / `probe`（见 `ResolveDeps`），可以带默认参数指向真实实现，
     但**不得在函数体内重新读取全局状态**；
   - 这样单测才能在不启动任何 bash 的前提下覆盖四条来源、失败聚合、路径翻译、环境转发。
+- `src/encoding.ts` **也必须是纯函数**：`detectEncoding(bytes)` / `decodeOutput(bytes, fallback)` 只依赖入参，
+  不 spawn、不读配置/全局状态；判定阈值或规则改动必须同步补 `tests/encoding.test.mjs` 与
+  `tests/executor.test.mjs` 的 GBK 用例。
 - 错误信息：说明**哪个环节失败**、**候选列表**、**每个候选的失败原因**（含 stderr/stdout 摘要：单行、
   上限约 300 字符、**保留尾部**，因为真正的原因常在最后几行）；**不含**敏感信息（令牌、密钥、完整 env 快照）。
 - workdir 翻译只看配置的 `source`，不看解析出来的 target：`/mnt/<d>/...` 与 `/cygdrive/<d>/...` 总是翻译；
@@ -233,7 +243,7 @@ preset 层（standard / ptc / cordis；agent scope）
 
 ## 7. 测试规范
 
-- **单测不真正启动任何进程，四个测试文件分工如下**：
+- **单测不真正启动任何进程，五个测试文件分工如下**：
   - `tests/detect.test.mjs`（import `../lib/detect.js`）：注入假 `exists` / `probe`，覆盖 `candidatePaths`、
     `probeArgv`、`parseProbe`、`buildInvocation`、`translateWorkdir`（含盘符根 `/c`、`/c/`）、`buildWslEnv`、
     `resolveBashTarget` 的成功路径、`verify: false` 的信任路径，以及"全部候选失败"的聚合错误。
@@ -246,17 +256,21 @@ preset 层（standard / ptc / cordis；agent scope）
     用例还显式给了 `bashPath`），**零探测**。
   - `tests/patch.test.mjs`（import `../scripts/gen-preset-patch.mjs` 与 `../scripts/check-patch.mjs`）：
     **自包含**（快照在仓库里，没有跳过用例），断言结构、目标版本三处一致、生成物逐字一致，
-    并用**目标版本指纹**确认快照没被换成别的版本（当前 0.2.2-rc.5 安装形状）：三个 preset 的 delegation 组都含
+    并用**目标版本指纹**确认快照没被换成别的版本（当前 0.3.0-rc.1 安装形状）：三个 preset 的 delegation 组都含
     `tool-subagent-control`（`config.interrupt: false`）、`tool-subagent` 用 `modelSelection`/`modelDiscovery`（不再有独立的 `tool-subagent-list-agents` 行与 `modelSelectionSettings`）；
-    ptc 带 `tool-executor-ptc` 且没有 `tool-presentation`；standard/cordis 的 `tool-plugin-manager` 都走
-    `!!js "!ctx.get('profileContext')"`（ptc 仍为字面 `disabled: true`）；standard 的 `tool-fs.applyPatch: false`、`tool-plugin-market` 存在；
-    standard/ptc 有 `tool-office` 行；standard 的 `skill-filesystem` 带 `customSkillDirs`；cordis 的 persona 含「You help the user customize DeepSeek Harness itself.」。
+    ptc 带 `tool-registry-ptc` 且没有 `tool-executor-ptc`/`tool-presentation`；standard/cordis 带 `tool-cordis` 与 `tool-document`；
+    standard/ptc/cordis 的 `tool-plugin-manager` 都走 `!!js "!ctx.get('profileContext')"`；standard 的 `tool-fs` 不再有 `applyPatch`、`tool-plugin-market` 存在；
+    standard/ptc 没有 `tool-office` 行；standard 的 `skill-filesystem` 带 `customSkillDirs`；cordis 的 `tool-skill` 带 `excludedSkills`，persona 含「You help the user customize DeepSeek Harness itself.」。
     升级 DSH 时必须按 §8 同步更新这些指纹。
     另有 `preset 快照逐字节校验` 用例（`verifySnapshotHashes` 与 `source.json.sha256` 一致），
     以及 `peerDependencies 必须是精确版本` 用例（直接测 `peerPinProblems()`：真实 manifest 无问题，
     范围值/版本不一致都会被拒）。
+  - `tests/encoding.test.mjs`（import `../lib/encoding.js`）：`detectEncoding` / `decodeOutput` 的纯逻辑——
+    UTF-8、GBK、UTF-16LE/BE（含 BOM 与无 BOM）、二进制、无原始字节回退、短 GBK tail；
   - `tests/panel.test.mjs`（import `../lib/panel.js`）：配置面板纯逻辑与路由——引号/裸值归一化、校验错误、
     假 `webServer` + 假 `configEditor` 下的 GET/POST、页面 token、跨站拒绝；**不启动真实网络/进程**。
+  - `tests/executor.test.mjs` 的编码用例：假 subprocess 返回带 `snapshot()` 的 collector，断言 `execute()`
+    的 `result()` 与 `observed.readFrom(0)` 都把 GBK 原始 tail 纠正为 UTF-8（§4.15）。
   - `tests/executor.test.mjs` 还覆盖 `awaitTarget` 的**超时/取消**分支：通过 `ctx.shell.internals.deps`
     注入永不 settle 的假 probe、把 `state` 置为 failed 触发重试，验证前台 `timeoutMs` 与调用方 abort
     都会终止等待——改 §4.10 的等待语义必须保留这两条用例。
@@ -291,10 +305,10 @@ preset 层（standard / ptc / cordis；agent scope）
 3. **重新生成**：`pnpm run gen:patch`（默认读 `presets/`）。生成物头部应自动变成新版本。
 4. **跑检查**：`pnpm run check`。`check:patch` 三段必须 PASS（版本断言会挡住"快照/依赖/生成物三处不一致"）；
    `typecheck` 会第一个暴露 `LocalBashExecutor` 内部变化（`protected executeArgv` / `resolve` 的签名或语义），
-   预算字段有变化就按 §4.3 同步。
+   预算字段有变化就按 §4.3 同步；0.3.0 新增的 `ShellExecutor.program` 已覆盖为真实 exe。
 5. **diff 审阅**：`git diff presets/ cordis.patch.yml package.json`，逐项确认 —— 新增/删除的 preset 行、
    `tool-bash` 仍启用、`tool-pwsh` 仍 `disabled: true`、`!!js` 与多行块原样保留、insert 行仍 win32-only；
-   `tests/patch.test.mjs` 的**版本指纹**要按新版本**安装**的真实形状更新（0.2.2-rc.5 的 delegation 是 `tool-subagent-control` + `modelSelection`/`modelDiscovery`，ptc 用 `tool-executor-ptc`，standard/cordis 的 `tool-plugin-manager` 走 `!!js`；若误用旧或开发源码快照，会看到 `tool-subagent-list-agents`、`modelSelectionSettings`、`tool-presentation` 等旧形状）。
+   `tests/patch.test.mjs` 的**版本指纹**要按新版本**安装**的真实形状更新（0.3.0-rc.1 的 delegation 是 `tool-subagent-control` + `modelSelection`/`modelDiscovery`，standard/cordis 有 `tool-cordis` 与 `tool-document`，ptc 用 `tool-registry-ptc`，cordis 的 `tool-skill` 有 `excludedSkills`，三个 `tool-plugin-manager` 都走 `!!js`；若误用旧或开发源码快照，会看到 `tool-subagent-list-agents`、`modelSelectionSettings`、`tool-executor-ptc`、`tool-office` 等旧形状）。
 6. **重装 + 插入检查（第二阶段）**：`pnpm run build` 后重新 `plugin_manager install_bundle`（或重装 bundle）
    并重启，验证 `bash` 工具存在、`pwsh` 不存在、四个来源可切换、后台任务/超时/输出截断正常。
 
@@ -307,6 +321,8 @@ preset 层（standard / ptc / cordis；agent scope）
 **升级实例 4（0.2.2-rc.1 → 0.2.2-rc.3，2026-11-13）**：**patch 版本也会改 shipped preset**：standard/ptc 新增 `tool-office`，standard 的 `skill-filesystem` 增加 `customSkillDirs`，delegation 的 `tool-subagent-control` 增加 `interrupt: false`，cordis persona 文本更新。处理：整份替换三份快照（sha256 全变）、更新 `source.json`、DSH dev/peer 精确改 `0.2.2-rc.3`、插件版本 `0.3.2`（生命周期修复另计）、扩充测试指纹（tool-office/customSkillDirs/interrupt/persona）；`check` 50/50 PASS、smoke custom/Cygwin 10/10 PASS。
 
 **升级实例 5（0.2.2-rc.3 → 0.2.2-rc.5，2026-11-18）**：rc.5 的 **shipped preset 与 rc.3 逐字节相同**（三份 sha256 不变），cordis 仍 4.1.0、schemastery 3.19.0；`permission-presets`（仍要求 `sandboxMode`）、`tool-bash`（sandboxMode/escalation seam）、`configEditor.edit`、`webServer.register/getOrigin` 均未变。处理：只更新 `presets/source.json` 的 `dshVersion`/`origin`/`extractedAt`、`package.json` 的 DSH dev/peer 精确改 `0.2.2-rc.5`、插件版本 `0.3.3`，重跑 `gen:patch`（仅版本行变化）；`check` 52/52 PASS、smoke custom/Cygwin 10/10 PASS。**结论**：patch 版本升级也要先提取安装快照比对，确认边界后再决定是否替换；不能凭版本号假设。
+
+**升级实例 6（0.2.2-rc.5 → 0.3.0-rc.1，2026-12-13）**：又一次 **minor 升级**（peer 精确固定 rc.5 被运行时兼容检查拒绝，工具回退 `pwsh`）。shipped preset 形状变化：`tool-office` → `tool-document`；standard/cordis 新增 `tool-cordis`；ptc 的 `tool-executor-ptc` → `tool-registry-ptc` 且行顺序调整；cordis 的 `tool-skill` 新增 `excludedSkills`；`tool-fs.applyPatch` 随“默认跟随 edit”移除；三份 sha256 全变。依赖：cordis 4.1.0 → **4.2.0**、schemastery 3.19.0 → **3.20.0**；`ShellExecutor` 新增 `program` getter（本插件覆盖为实际 exe）。处理：整份替换快照 + 更新 `source.json` + 重写指纹；`package.json` DSH dev/peer 精确改 `0.3.0-rc.1`、插件版本 `0.4.0`；typecheck 首次通过（无需改 `src/` 才能编译）；`gen:patch` 生成物 436 行；`check` 56/56 PASS、smoke custom/Cygwin **14/14 PASS**（新增 GBK/UTF-16/混合流/后台编码检查）。同时确认 `permission-presets` 的 `sandboxMode` 前提、`configEditor.edit`/`webServer.register/getOrigin`、`settings.section` 客户端契约在 0.3.0-rc.1 未变。**结论**：0.3.0 的 preset 形状与 0.2.2-rc.5 不同，不能沿用旧快照。
 
 关于 `lib/`：它是构建产物，但**随仓库提交**。原因：安装时 profile 拿到的是 `link:` 指向本仓库的目录，
 DSH 直接加载 `lib/index.js`，不走构建。**改了 `src/` 不 `pnpm run build` 就 install，等于装了个旧版本。**
@@ -336,7 +352,8 @@ DSH 直接加载 `lib/index.js`，不走构建。**改了 `src/` 不 `pnpm run b
 |---|---|---|
 | 改 bash 来源/候选路径/探测 | `src/detect.ts` + `tests/detect.test.mjs` | `pnpm run check` |
 | 改 workdir 翻译或 WSL 环境转发 | `src/detect.ts` + `tests/detect.test.mjs` + design.md §6 | `pnpm run check` |
-| 改执行器行为或配置 schema | `src/index.ts`（预算字段按 §4.3、等待语义按 §4.10）+ design.md §5/§7 | `pnpm run check` |
+| 改执行器行为或配置 schema | `src/index.ts`（预算字段按 §4.3、等待语义按 §4.10、编码按 §4.15）+ design.md §5/§7 | `pnpm run check` |
+| 改终端输出编码检测/纠正 | `src/encoding.ts` + `src/index.ts`（`result()`/`observed` 包装）+ `tests/encoding.test.mjs` + `tests/executor.test.mjs` + design.md §7.7 | `pnpm run check`（编码用真机 `smoke` 验证） |
 | 改系统提示词披露的内容 | `src/index.ts` 的 prompt section + design.md §7 | `pnpm run check` |
 | 改配置面板（字段/路由/文案/引号归一化） | `src/panel.ts` + `client.js` + `tests/panel.test.mjs` + design.md §7.5/§8 | `pnpm run check`（client.js 语法检查也包含在内） |
 | 改 preset 快照 / 生成逻辑 | `presets/*.patch.yml` + `presets/source.json` + `scripts/gen-preset-patch.mjs` → `pnpm run gen:patch` | `pnpm run check:patch` + `pnpm run test` + `git diff presets/ cordis.patch.yml` |

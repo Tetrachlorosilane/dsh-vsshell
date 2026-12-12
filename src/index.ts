@@ -35,7 +35,8 @@ import z from '@deepseek-ai/schemastery'
 import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
 import type { Config as LocalBashConfig } from '@deepseek-ai/dsh-bash-local'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import type { ShellExecRequest, ShellExecSpec, ShellExecution } from '@deepseek-ai/dsh-shell'
+import type { CollectedOutput, ShellExecRequest, ShellExecSpec, ShellExecution, ShellProgram, ShellRunResult } from '@deepseek-ai/dsh-shell'
+import { decodeOutput } from './encoding.js'
 import {
   SOURCES,
   buildInvocation,
@@ -84,6 +85,40 @@ type TargetState =
   | { status: 'pending' }
   | { status: 'ready'; target: BashTarget }
   | { status: 'failed'; error: Error }
+
+/** Raw retained tail exposed by the local subprocess collector. */
+interface CollectedTail {
+  bytes: Uint8Array
+  totalBytes: number
+}
+
+/** Structural view of one collect-mode stream (the provider's OutputCollector). */
+interface CollectedStream {
+  snapshot?: () => CollectedTail
+}
+
+/** Structural view of the collector's offset reader (the subprocess seam's public shape). */
+interface OutputReader {
+  readFrom: (fromByte: number) => {
+    text: string
+    nextOffset: number
+    lossy: boolean
+    spillPath?: string
+  }
+}
+
+/** Structural view of the subprocess handle's collect-mode readers. */
+interface SpawnedHandle {
+  collected?: {
+    stdout?: CollectedStream
+    stderr?: CollectedStream
+  }
+}
+
+/** Structural view of the one mutable method this executor wraps for one spawn. */
+interface SpawnCapableService {
+  spawn: (spec: unknown) => unknown
+}
 
 /**
  * The actual shell service: one instance per composition. It resolves the
@@ -148,6 +183,20 @@ class VsshellService extends LocalBashExecutor {
     return this.defaultSandboxMode
   }
 
+  /**
+   * The shell program commands actually run through. The base executor reports
+   * the PATH-resolved `bash`; this executor spawns the resolved absolute
+   * executable (Cygwin/Git Bash/WSL launcher), so reporting consumers get the
+   * real identity instead of a generic name.
+   */
+  override get program(): ShellProgram {
+    const state = this.state
+    return {
+      dialect: 'bash',
+      executable: state.status === 'ready' ? state.target.exe : (this.config.bashPath === '' ? 'bash' : this.config.bashPath),
+    }
+  }
+
   constructor(ctx: Context, override readonly config: Config) {
     super(ctx, config)
     // `sandboxPolicy` is guaranteed by `static inject`; the structural cast keeps
@@ -194,13 +243,93 @@ class VsshellService extends LocalBashExecutor {
     const argv = buildInvocation(target, spec.command)
     if (target.kind !== 'wsl') {
       const env = { CHERE_INVOKING: '1', ...spec.env }
-      return this.executeArgv({ ...spec, env }, argv)
+      return this.executeWithEncoding({ ...spec, env }, argv)
     }
     const env = {
       ...spec.env,
       ...buildWslEnv({ env: spec.env, dshEnv: spec.dshEnv, inheritedWslEnv: process.env.WSLENV }),
     }
-    return this.executeArgv({ ...spec, env }, argv)
+    return this.executeWithEncoding({ ...spec, env }, argv)
+  }
+
+  /**
+   * Execute through the parent lifecycle while capturing the subprocess
+   * handle for encoding detection. The capture window is fully synchronous:
+   * the parent's `executeArgv` calls `ctx.subprocess.spawn` before its first
+   * await, so no other caller can observe the temporary wrapper.
+   * @param spec - fully resolved execution spec (env already merged).
+   * @param argv - exact shell argv.
+   * @returns the live execution handle with a healed foreground `result()`.
+   */
+  private async executeWithEncoding(spec: ShellExecSpec, argv: string[]): Promise<ShellExecution> {
+    const subprocess = this.ctx.subprocess as unknown as SpawnCapableService
+    const original = subprocess.spawn
+    let captured: SpawnedHandle | undefined
+    let patched = false
+    try {
+      subprocess.spawn = (spawnSpec: unknown) => {
+        const handle = original.call(subprocess, spawnSpec) as SpawnedHandle
+        captured = handle
+        return handle
+      }
+      patched = true
+    } catch {
+      // A frozen/read-only service: run normally without raw-tail capture.
+      patched = false
+    }
+    let execution: Promise<ShellExecution>
+    try {
+      execution = this.executeArgv(spec, argv)
+    } finally {
+      if (patched) subprocess.spawn = original
+    }
+    const proc = await execution
+    return captured === undefined ? proc : this.healResult(proc, captured)
+  }
+
+  /**
+   * Wrap the foreground `result()` and the background `observed` readers so
+   * each stream is re-decoded from the raw collector tail when it is not UTF-8
+   * (GBK / UTF-16). Detection is per stream and per call, so two commands (or
+   * stdout and stderr of one command) may use different encodings.
+   */
+  private healResult(proc: ShellExecution, handle: SpawnedHandle): ShellExecution {
+    const originalResult = proc.result.bind(proc)
+    let healed: Promise<ShellRunResult> | undefined
+    const result = (): Promise<ShellRunResult> => {
+      healed ??= originalResult().then((run) => {
+        const stdout = healOutput(handle.collected?.stdout, run.stdout)
+        const stderr = healOutput(handle.collected?.stderr, run.stderr)
+        return stdout === run.stdout && stderr === run.stderr ? run : { ...run, stdout, stderr }
+      })
+      return healed
+    }
+    try {
+      Object.defineProperty(proc, 'result', { configurable: true, value: result })
+    } catch {
+      try {
+        ;(proc as { result: () => Promise<ShellRunResult> }).result = result
+      } catch {
+        // A frozen execution object: keep the provider's UTF-8 projection.
+        return proc
+      }
+    }
+    // Background jobs read `observed` incrementally; recover each delta from
+    // the same raw collector tail instead of the provider's UTF-8 decode.
+    const observed = {
+      stdout: healReader(proc.observed.stdout, handle.collected?.stdout),
+      stderr: healReader(proc.observed.stderr, handle.collected?.stderr),
+    }
+    try {
+      Object.defineProperty(proc, 'observed', { configurable: true, value: observed })
+    } catch {
+      try {
+        ;(proc as { observed: typeof observed }).observed = observed
+      } catch {
+        // Keep the provider readers; result() healing still applies.
+      }
+    }
+    return proc
   }
 
   /**
@@ -474,6 +603,34 @@ function assertValidConfig(config: Config): void {
   }
   if (!Number.isFinite(config.probeTimeoutMs) || config.probeTimeoutMs <= 0) {
     throw new Error('vsshell: probeTimeoutMs must be a positive finite number')
+  }
+}
+
+/** Re-decode one collected stream tail when the raw bytes are not UTF-8. */
+function healOutput(stream: CollectedStream | undefined, output: CollectedOutput): CollectedOutput {
+  const tail = stream?.snapshot?.()
+  if (tail === undefined) return output
+  const decoded = decodeOutput(tail.bytes, output.text)
+  return decoded.converted ? { ...output, text: decoded.text } : output
+}
+
+/**
+ * Wrap one offset reader so a background delta is re-decoded from the raw
+ * collector window before it reaches the job output. The metadata (offset,
+ * lossy flag, spill path) stays the provider's.
+ */
+function healReader(original: OutputReader, stream: CollectedStream | undefined): OutputReader {
+  if (stream?.snapshot === undefined) return original
+  return {
+    readFrom: (fromByte: number) => {
+      const read = original.readFrom(fromByte)
+      const tail = stream.snapshot?.()
+      if (tail === undefined || tail.bytes.length === 0) return read
+      const windowStart = tail.totalBytes - tail.bytes.length
+      const start = fromByte < windowStart ? 0 : Math.min(tail.bytes.length, fromByte - windowStart)
+      const decoded = decodeOutput(tail.bytes.subarray(start), read.text)
+      return decoded.converted ? { ...read, text: decoded.text } : read
+    },
   }
 }
 
