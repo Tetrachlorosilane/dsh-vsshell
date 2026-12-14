@@ -11,7 +11,7 @@
 ## 1. 这个仓库是干什么的（一句话架构）
 
 本包是 DSH 的 **host 插件**，注册 `ctx.shell`（一个可配置的 bash 执行器），替代 win32 上默认的 pwsh，
-并让内置 `tool-bash` 真正可用。**目标 DSH 版本精确固定为 `0.3.0-rc.1`**（见 §4.8）。
+并让内置 `tool-bash` 真正可用。**目标 DSH 版本精确固定为 `0.3.0-rc.2`**（见 §4.8）。
 
 实现方式：继承 `@deepseek-ai/dsh-bash-local` 的 `LocalBashExecutor`，**只覆盖 `resolve()`、`execute()` 与
 `program` getter**（外加一次 bash 目标解析、一条 system-prompt section，以及前台 `result()` / 后台
@@ -74,7 +74,7 @@ preset 层（standard / ptc / cordis；agent scope）
 | `tests/detect.test.mjs` | detect 纯函数单测（`node:test`，注入假 exists/probe） | 可改 |
 | `tests/executor.test.mjs` | 执行器接线单测：裸 cordis Context + 假 `systemPrompt`；假 `subprocess` 既用于"禁止 spawn"断言，也用于捕获 `execute()` 交给底层的 argv/env；含 GBK 原始 tail 纠正用例 | 可改 |
 | `tests/encoding.test.mjs` | 编码检测与 UTF-8 重解码单测（GBK / UTF-16LE/BE / UTF-8 / 二进制 / 回退） | 可改 |
-| `tests/patch.test.mjs` | `cordis.patch.yml` 结构 + 目标版本 + 目标版本指纹（当前 0.3.0-rc.1 安装形状）+ 生成物一致性（自包含，不写文件、不起 shell） | 可改，但不要为变绿而放松断言 |
+| `tests/patch.test.mjs` | `cordis.patch.yml` 结构 + 目标版本 + 目标版本指纹（当前 0.3.0-rc.2 安装形状）+ 生成物一致性（自包含，不写文件、不起 shell） | 可改，但不要为变绿而放松断言 |
 | `cordis.patch.yml` | **生成物**：host 行 + preset 覆盖，头注释含目标 DSH 版本 | **禁止手改**（§5） |
 | `lib/` | **构建产物**（`tsc` 输出 `index.js` / `detect.js` / `encoding.js` / `panel.js` / `.d.ts`） | 不手改；随仓库提交（§8） |
 | `docs/design.md` | 设计规划与约束，README / AGENTS / 代码的共同事实来源 | 改行为时同步更新 |
@@ -142,7 +142,7 @@ preset 层（standard / ptc / cordis；agent scope）
 | 4.10 | 等待目标解析必须受本次调用约束（`awaitTarget(spec)`：`signal` + 前台 `timeoutMs`） | 只 `await` 后台 Promise 会让一次冷启动/WSL 慢探测无视调用方的超时与取消；这条曾修过一次，别退回去 |
 | 4.11 | `execute()` 必须先校验 `workdir` 存在（`assertWorkdir`），错误要写明来源/家族/exe 与可接受的 POSIX 前缀；不要让 `spawn ... ENOENT` 裸奔 | 模型分不清 `ENOENT` 是 bash 缺失还是工作目录写错，就无法自行纠正；失败原因必须可读 |
 | 4.12 | **prompt section 最小化**：只放每次调用都需要的差异事实（Shell/invocation、路径提示、`DSH_*`、沙箱事实），**不要重复** tool-bash 原生 description 的内容（fresh shell、用 `workdir` 代替 `cd`）；失败细节只进错误消息；长度上限由 executor 单测断言（ready 状态 ≤ 600 字符） | 该 section 会进入每一轮 system prompt，冗余即持续的上下文负担；失败信息只在真失败时消耗 token 才符合最小原则 |
-| 4.13 | **配置面板只经 `configEditor` 写 profile 用户层**，不要手写 YAML；路由仅同源（`Origin` 校验 + 页面 token，POST 需要 `x-dsh-vsshell-token`）；输入先做引号归一化（单/双/裸值等价，数字/布尔允许带引号字符串）；只改 6 个自定义字段，不动预算键；browser half 保持无构建的 Module Loader 工厂。0.3.0-rc.1 的 `settings.section` 注册契约只含 `id`/`order`/`label`：组件通过 factory 闭包拿 `t`/`ctx`，并用 `ctx.locale.subscribe()` 触发本地化重渲染，不要再传 `locale`/`inject` 注册选项 | 面板是用户直接改运行配置的入口：手写 YAML 会破坏注释/顺序；不校验来源就是任意本地页面可改 shell 路径；引号差异是用户从 patch 复制值时最常见的输入形态；slot 契约变化会让旧注册选项失效 |
+| 4.13 | **配置面板只经 `configEditor` 写 profile 用户层**，不要手写 YAML；路由仅同源（`Origin` 校验 + 页面 token，POST 需要 `x-dsh-vsshell-token`）；输入先做引号归一化（单/双/裸值等价，数字/布尔允许带引号字符串）；只改 6 个自定义字段，不动预算键；browser half 保持无构建的 Module Loader 工厂。0.3.0-rc.2 的 `settings.section` 注册契约只含 `id`/`order`/`label`：组件通过 factory 闭包拿 `t`/`ctx`，并用 `ctx.locale.subscribe()` 触发本地化重渲染，不要再传 `locale`/`inject` 注册选项 | 面板是用户直接改运行配置的入口：手写 YAML 会破坏注释/顺序；不校验来源就是任意本地页面可改 shell 路径；引号差异是用户从 patch 复制值时最常见的输入形态；slot 契约变化会让旧注册选项失效 |
 | 4.14 | **默认导出必须是延迟挂载 wrapper**：`VsshellBashExecutor` 只做 config 校验 + 在 `ctx.shell` 空闲时构造 `VsshellService`；被占用时用 200ms 轮询等待旧 provider 卸载（5s 后 warn 一次），**禁止把 `Service` 子类直接作为默认导出**，也禁止在等待路径里 throw | `plugin_manager install_bundle` 是热安装：新 bundle 叠加时旧 `pwsh-sandbox` 的 `SandboxPwshExecutor` 可能仍占着 `ctx.shell`；Cordis 同一 context 只允许一个 `shell` 服务，直接注册会抛 `service "shell" has been registered`，导致整个 executor 激活失败、连 `pwsh` 也已被 patch 禁用 → 没有任何 shell 工具。回归测试见 `tests/executor.test.mjs` 的 lifecycle 两条用例 |
 | 4.15 | **终端输出编码必须动态检测**：每次调用、stdout/stderr 各自用 collector 的**原始 tail** 检测编码；仅 GBK / UTF-16LE / UTF-16BE 重解码为 UTF-8，UTF-8、二进制、未知保持 collector 原文；不得新增静态 `encoding` 配置，也不得按 `source`、命令名或脚本语言预设编码；前台 `result()` 与后台 `observed` 读取器都套用同一规则；原始字节只能通过同步 spawn 窗口捕获的 subprocess handle 上的 collector snapshot 取得，**不要**为此复制父类执行循环（§4.2） | 同一 bash 下不同脚本/语言（Python、Node、MSYS 工具、Windows 控制台程序）可能输出 GBK、UTF-16 或 UTF-8。固定按 UTF-8 解码会产生 `U+FFFD`，而“按来源猜编码”在混用场景必错。二进制输出必须保持原样，否则 `cat` 图片/可执行文件会被改坏 |
 
@@ -256,7 +256,7 @@ preset 层（standard / ptc / cordis；agent scope）
     用例还显式给了 `bashPath`），**零探测**。
   - `tests/patch.test.mjs`（import `../scripts/gen-preset-patch.mjs` 与 `../scripts/check-patch.mjs`）：
     **自包含**（快照在仓库里，没有跳过用例），断言结构、目标版本三处一致、生成物逐字一致，
-    并用**目标版本指纹**确认快照没被换成别的版本（当前 0.3.0-rc.1 安装形状）：三个 preset 的 delegation 组都含
+    并用**目标版本指纹**确认快照没被换成别的版本（当前 0.3.0-rc.2 安装形状）：三个 preset 的 delegation 组都含
     `tool-subagent-control`（`config.interrupt: false`）、`tool-subagent` 用 `modelSelection`/`modelDiscovery`（不再有独立的 `tool-subagent-list-agents` 行与 `modelSelectionSettings`）；
     ptc 带 `tool-registry-ptc` 且没有 `tool-executor-ptc`/`tool-presentation`；standard/cordis 带 `tool-cordis` 与 `tool-document`；
     standard/ptc/cordis 的 `tool-plugin-manager` 都走 `!!js "!ctx.get('profileContext')"`；standard 的 `tool-fs` 不再有 `applyPatch`、`tool-plugin-market` 存在；
@@ -308,7 +308,7 @@ preset 层（standard / ptc / cordis；agent scope）
    预算字段有变化就按 §4.3 同步；0.3.0 新增的 `ShellExecutor.program` 已覆盖为真实 exe。
 5. **diff 审阅**：`git diff presets/ cordis.patch.yml package.json`，逐项确认 —— 新增/删除的 preset 行、
    `tool-bash` 仍启用、`tool-pwsh` 仍 `disabled: true`、`!!js` 与多行块原样保留、insert 行仍 win32-only；
-   `tests/patch.test.mjs` 的**版本指纹**要按新版本**安装**的真实形状更新（0.3.0-rc.1 的 delegation 是 `tool-subagent-control` + `modelSelection`/`modelDiscovery`，standard/cordis 有 `tool-cordis` 与 `tool-document`，ptc 用 `tool-registry-ptc`，cordis 的 `tool-skill` 有 `excludedSkills`，三个 `tool-plugin-manager` 都走 `!!js`；若误用旧或开发源码快照，会看到 `tool-subagent-list-agents`、`modelSelectionSettings`、`tool-executor-ptc`、`tool-office` 等旧形状）。
+   `tests/patch.test.mjs` 的**版本指纹**要按新版本**安装**的真实形状更新（0.3.0-rc.2 的 delegation 是 `tool-subagent-control` + `modelSelection`/`modelDiscovery`，standard/cordis 有 `tool-cordis` 与 `tool-document`，ptc 用 `tool-registry-ptc`，cordis 的 `tool-skill` 有 `excludedSkills`，三个 `tool-plugin-manager` 都走 `!!js`；若误用旧或开发源码快照，会看到 `tool-subagent-list-agents`、`modelSelectionSettings`、`tool-executor-ptc`、`tool-office` 等旧形状）。
 6. **重装 + 插入检查（第二阶段）**：`pnpm run build` 后重新 `plugin_manager install_bundle`（或重装 bundle）
    并重启，验证 `bash` 工具存在、`pwsh` 不存在、四个来源可切换、后台任务/超时/输出截断正常。
 
@@ -323,6 +323,8 @@ preset 层（standard / ptc / cordis；agent scope）
 **升级实例 5（0.2.2-rc.3 → 0.2.2-rc.5，2026-11-18）**：rc.5 的 **shipped preset 与 rc.3 逐字节相同**（三份 sha256 不变），cordis 仍 4.1.0、schemastery 3.19.0；`permission-presets`（仍要求 `sandboxMode`）、`tool-bash`（sandboxMode/escalation seam）、`configEditor.edit`、`webServer.register/getOrigin` 均未变。处理：只更新 `presets/source.json` 的 `dshVersion`/`origin`/`extractedAt`、`package.json` 的 DSH dev/peer 精确改 `0.2.2-rc.5`、插件版本 `0.3.3`，重跑 `gen:patch`（仅版本行变化）；`check` 52/52 PASS、smoke custom/Cygwin 10/10 PASS。**结论**：patch 版本升级也要先提取安装快照比对，确认边界后再决定是否替换；不能凭版本号假设。
 
 **升级实例 6（0.2.2-rc.5 → 0.3.0-rc.1，2026-12-13）**：又一次 **minor 升级**（peer 精确固定 rc.5 被运行时兼容检查拒绝，工具回退 `pwsh`）。shipped preset 形状变化：`tool-office` → `tool-document`；standard/cordis 新增 `tool-cordis`；ptc 的 `tool-executor-ptc` → `tool-registry-ptc` 且行顺序调整；cordis 的 `tool-skill` 新增 `excludedSkills`；`tool-fs.applyPatch` 随“默认跟随 edit”移除；三份 sha256 全变。依赖：cordis 4.1.0 → **4.2.0**、schemastery 3.19.0 → **3.20.0**；`ShellExecutor` 新增 `program` getter（本插件覆盖为实际 exe）。处理：整份替换快照 + 更新 `source.json` + 重写指纹；`package.json` DSH dev/peer 精确改 `0.3.0-rc.1`、插件版本 `0.4.0`；typecheck 首次通过（无需改 `src/` 才能编译）；`gen:patch` 生成物 436 行；`check` 56/56 PASS、smoke custom/Cygwin **14/14 PASS**（新增 GBK/UTF-16/混合流/后台编码检查）。同时确认 `permission-presets` 的 `sandboxMode` 前提、`configEditor.edit`/`webServer.register/getOrigin`、`settings.section` 客户端契约在 0.3.0-rc.1 未变。**结论**：0.3.0 的 preset 形状与 0.2.2-rc.5 不同，不能沿用旧快照。
+
+**升级实例 7（0.3.0-rc.1 → 0.3.0-rc.2，2026-12-14）**：桌面端升级后 peer 精确固定 rc.1 被 rc.2 兼容性检查拒绝，工具回退 `pwsh`。先提取 rc.2 **安装**的 shipped preset 比对：三份文件与 rc.1 **逐字节相同**（sha256 不变），cordis 仍 4.2.0、schemastery 3.20.0；rc.2 的 `v0.3.0-rc.1` 升级指南只有 `cua-bundle-retired`，与本插件使用的 `shell`/`systemPrompt`/`sandboxPolicy`/`configEditor`/`webServer` 无关。处理：只更新 `presets/source.json` 的 `dshVersion`/`origin`/`extractedAt`、`package.json` 的 DSH dev/peer 精确改 `0.3.0-rc.2`、插件版本 `0.4.1`，重跑 `gen:patch`（生成物仅版本行变化）；`typecheck` 通过、`check` 56/56 PASS、rc.2 依赖下 smoke custom/Cygwin **14/14 PASS**。
 
 关于 `lib/`：它是构建产物，但**随仓库提交**。原因：安装时 profile 拿到的是 `link:` 指向本仓库的目录，
 DSH 直接加载 `lib/index.js`，不走构建。**改了 `src/` 不 `pnpm run build` 就 install，等于装了个旧版本。**
