@@ -28,7 +28,7 @@
 - Web profile 的 host 层工具行被 `dsh-web-app` 统一禁用，模型可见的工具由 **agent preset**（`preset-standard` / `preset-cordis` / `preset-minimal` / `preset-ptc`）的 `config.plugins` 提供；preset 行是 `@deepseek-ai/dsh-agent-preset` 的声明行，只能用「整份 `config.plugins` 覆盖」的方式改（DSH 官方文档亦如此说明）。本 bundle 的 patch 会在这一层之后再覆盖三个 preset，并把 host 层的 `tool-bash` 重新打开（见下一条：Web 里它被 agent-scope 同名行遮蔽）。
 - 外部 bundle 的 patch 层按 profile `dsh.profile.bundles` 顺序叠加，最后是 profile 自己的 `cordis.patch.yml`（用户层覆盖 bundle 层）。
 - 外部插件在运行时 import 的 `@deepseek-ai/*` 包由 profile 的运行时解析拦截映射到 DSH 安装目录，因此只需声明 `peerDependencies`（兼容性检查依赖它们）与开发期 `devDependencies`（供 tsc 使用）。
-- **目标版本精确固定为 0.3.0-rc.3**：`presets/` 保存该版本**安装**自带的 standard/ptc/cordis 三份 preset 原文（`source.json` 记录版本、来源与三份文件的 sha256），`package.json` 的 devDependencies 精确固定 0.3.0-rc.3、peerDependencies 也写**精确版本**（不是 `~`，否则后续版本会被兼容检查静默放行）；`check:patch` 断言「生成物头部目标版本 = 快照版本 = devDependency 版本」，生成器与测试逐字节校验 `sha256`。**0.2.2 系列改过两次 preset 形状，0.3.0-rc.1 又是一次 minor 形状变化**：`tool-office` → `tool-document`、standard/cordis 增加 `tool-cordis`、ptc 的 `tool-executor-ptc` → `tool-registry-ptc`、cordis 的 `tool-skill` 增加 `excludedSkills`、`tool-fs.applyPatch` 随默认值移除；**0.3.0-rc.2/rc.3 的 shipped preset 与 rc.1 逐字节相同**（sha256 不变）。**不要假设 patch 或 minor 版本快照不变**，也不要用开发源码检出的 preset 生成 patch。
+- **目标版本精确固定为 0.3.0-rc.4**：`presets/` 保存该版本**安装**自带的 standard/ptc/cordis 三份 preset 原文（`source.json` 记录版本、来源与三份文件的 sha256），`package.json` 的 devDependencies 精确固定 0.3.0-rc.4、peerDependencies 也写**精确版本**（不是 `~`，否则后续版本会被兼容检查静默放行）；`check:patch` 断言「生成物头部目标版本 = 快照版本 = devDependency 版本」，生成器与测试逐字节校验 `sha256`。**0.2.2 系列改过两次 preset 形状，0.3.0-rc.1 又是一次 minor 形状变化**：`tool-office` → `tool-document`、standard/cordis 增加 `tool-cordis`、ptc 的 `tool-executor-ptc` → `tool-registry-ptc`、cordis 的 `tool-skill` 增加 `excludedSkills`、`tool-fs.applyPatch` 随默认值移除；**0.3.0-rc.2/rc.3/rc.4 的 shipped preset 与 rc.1 逐字节相同**（sha256 不变）。**不要假设 patch 或 minor 版本快照不变**，也不要用开发源码检出的 preset 生成 patch。
 - **终端输出编码不统一**：同一个 bash 下，MSYS/Cygwin 工具、Python/Node 脚本与 Windows 控制台程序可能按 UTF-8、GBK（CP936）或 UTF-16 输出。DSH 的 subprocess collector 固定按 UTF-8 解码，因此执行器在结果投影时按每次调用、每路流动态检测并纠正为 UTF-8（§7.7）；二进制输出保持原样。
 - host `tool-bash` 行**常开**（`disabled: false`）。曾用 `!!js "!!ctx.get('agentPresets')"` 做「仅 CLI 启用」的门控，但 Loader 在同层服务 active 前就求值该表达式、结果恒为 false；且 tools 注册表只在**同一 scope** 内拒绝重名，Web preset 的 agent-scope `bash` 会遮蔽 host 层同名行，因此常开是安全且诚实的做法。
 - **实测（关键约束）**：在 DSH 的 Windows ACL 沙箱（受限令牌）内，Git Bash 启动即报 `couldn't create signal pipe, Win32 error 5`，WSL 报 `Wsl/E_ACCESSDENIED`；两者都**无法**在受限令牌内运行。因此 bash 执行**不做沙箱约束**——这是用户已确认接受的能力弱化。
@@ -174,7 +174,7 @@ export default class VsshellBashExecutor extends LocalBashExecutor {
   - `GET` 返回 `{ token, config, hasProfileOverride, warnings, sources, shell }`，`shell` 来自执行器的 `describeResolved()`；
   - `POST` 校验字段后调用 `ctx.configEditor.edit(entry, current => ({ ...current, ...六个字段 }))`：由 Loader 写 profile patch 并热协调，YAML 注释/顺序/引号形态由 DSH 维护；
   - 安全边界：`Origin` 必须等于 `webServer.getOrigin()`；POST 需要本进程生成的 `x-dsh-vsshell-token`（GET 下发）；请求体上限 64 KiB；只监听本机 Web 端口。
-- **Browser 半**（根目录 `client.js`，由 `dsh.client` 加载、无构建）：Module Loader 懒工厂，注册 `settings.section` 一个页面；表单字段与 Host 六字段一致；文案走 `ctx.locale.register/bind('vsshell')`；不写 DOM、不引入 Harness Client 包。**0.3.0-rc.3 的 `settings.section` 注册契约只含 `id`/`order`/`label`**（原来的 `locale`/`inject` 注册选项不在契约里），因此组件通过 factory 闭包拿 `t`/`ctx`，并在组件内用 `ctx.locale.subscribe()` 订阅语言变化触发重渲染；`label` 仍是 thunk，随投影重读。
+- **Browser 半**（根目录 `client.js`，由 `dsh.client` 加载、无构建）：Module Loader 懒工厂，注册 `settings.section` 一个页面；表单字段与 Host 六字段一致；文案走 `ctx.locale.register/bind('vsshell')`；不写 DOM、不引入 Harness Client 包。**0.3.0-rc.4 的 `settings.section` 注册契约只含 `id`/`order`/`label`**（原来的 `locale`/`inject` 注册选项不在契约里），因此组件通过 factory 闭包拿 `t`/`ctx`，并在组件内用 `ctx.locale.subscribe()` 订阅语言变化触发重渲染；`label` 仍是 thunk，随投影重读。
 - **引号兼容**：`unquoteScalar()` 去掉成对单/双引号（并处理 `\\`、`''` 转义），`readBoolean`/`readNumber` 接受带引号的字符串；`readPanelConfig` 对缺省/未知值回退默认；`validatePanelConfig` 在写入前统一归一化。读取路径完全交给 YAML 层（profile patch 里引号怎么写都能读），因此"引号有无"只影响用户输入框里的文本，不影响持久化格式。
 - **不手写 YAML**：面板自己不做 profile patch 文本编辑；`configEditor` 是唯一写入通道（失败会回滚并抛错），面板把错误原文返回给表单。
 
@@ -240,7 +240,7 @@ DSH 的 subprocess collector（`@deepseek-ai/dsh-subprocess-local` 的 `OutputCo
 生成器 `scripts/gen-preset-patch.mjs` 由固定模板 + 仓库内 `presets/` 快照合成，输出固定头注释（含「目标 DSH 版本」行）。结构：
 
 ```yaml
-# 目标 DSH 版本：0.3.0-rc.3；preset 快照来源：presets
+# 目标 DSH 版本：0.3.0-rc.4；preset 快照来源：presets
 # ---- host 层 ----
 - id: pwsh-sandbox
   name: '@deepseek-ai/dsh-pwsh-sandbox'
@@ -263,7 +263,7 @@ DSH 的 subprocess collector（`@deepseek-ai/dsh-subprocess-local` 的 `OutputCo
       disabled: !!js "process.platform !== 'win32'"
       config: {}
 
-# preset 覆盖（快照自 presets/{standard,ptc,cordis}.patch.yml，目标 DSH 0.3.0-rc.3）
+# preset 覆盖（快照自 presets/{standard,ptc,cordis}.patch.yml，目标 DSH 0.3.0-rc.4）
 - id: preset-standard
   name: '@deepseek-ai/dsh-agent-preset'
   config:
@@ -303,11 +303,11 @@ DSH 的 subprocess collector（`@deepseek-ai/dsh-subprocess-local` 的 `OutputCo
 
 说明：`node --test` 会为每个测试文件 spawn 子进程，而 DSH Windows 沙箱内子进程管道创建会 `EPERM`；因此测试统一由 `scripts/test.mjs` 在单进程内 import，`scripts/check.mjs` 也用直接子进程 + 继承 stdio。`.npmrc` 的 `node-linker=hoisted` 让本地 `node` 脚本能解析 `@deepseek-ai/*` 的传递依赖（pnpm 隔离布局的 junction 对 ESM 解析不可见）。本机 `pnpm install` 可能因 `ERR_PNPM_IGNORED_BUILDS`（subprocess-local/koffi/node-pty）以非零退出，但依赖已就绪，不影响 tsc 与单测。
 
-冒烟脚本设计：用真实 `cordis` + `@deepseek-ai/dsh-subprocess-local` 起一个最小 app，加载本插件，执行 `echo hello` / `pwd` / 退出码 / 双流 / `DSH_*` / GBK / UTF-16 / 混合流 / 后台编码 / 超时 / 后台任务。注意：DSH 工具沙箱内的 pwsh 无法启动 bash（§2），冒烟需在 `danger-full-access` 权限下执行；它不安装任何东西，所以不属于「插入检查」。本阶段已执行：0.3.0-rc.3 依赖下 custom/Cygwin **14 项全过**（含 GBK stdout、UTF-16 stderr、UTF-8+GBK 混合双流、后台 GBK observed）。
+冒烟脚本设计：用真实 `cordis` + `@deepseek-ai/dsh-subprocess-local` 起一个最小 app，加载本插件，执行 `echo hello` / `pwd` / 退出码 / 双流 / `DSH_*` / GBK / UTF-16 / 混合流 / 后台编码 / 超时 / 后台任务。注意：DSH 工具沙箱内的 pwsh 无法启动 bash（§2），冒烟需在 `danger-full-access` 权限下执行；它不安装任何东西，所以不属于「插入检查」。本阶段已执行：0.3.0-rc.4 依赖下 custom/Cygwin **14 项全过**（含 GBK stdout、UTF-16 stderr、UTF-8+GBK 混合双流、后台 GBK observed）。
 
 ## 10. 风险与已知限制
 
-1. **preset 覆盖是快照，且版本固定**：`presets/` 是 0.3.0-rc.3 **安装**的逐字快照（与 0.3.0-rc.1/rc.2 逐字节相同；rc.1 相对 0.2.2-rc.5 改形状：tool-office→tool-document、standard/cordis 增 tool-cordis、ptc 用 tool-registry-ptc、cordis 的 tool-skill 增 excludedSkills、applyPatch 移除）；DSH 升级后必须整份替换快照、更新 `source.json` 与依赖版本并重新 `gen:patch` + diff 审核。用其它版本或开发源码生成的 preset 会被 `check:patch` 的版本断言拒绝（源码检出形状可能不同，见 §2）。
+1. **preset 覆盖是快照，且版本固定**：`presets/` 是 0.3.0-rc.4 **安装**的逐字快照（与 0.3.0-rc.1/rc.2/rc.3 逐字节相同；rc.1 相对 0.2.2-rc.5 改形状：tool-office→tool-document、standard/cordis 增 tool-cordis、ptc 用 tool-registry-ptc、cordis 的 tool-skill 增 excludedSkills、applyPatch 移除）；DSH 升级后必须整份替换快照、更新 `source.json` 与依赖版本并重新 `gen:patch` + diff 审核。用其它版本或开发源码生成的 preset 会被 `check:patch` 的版本断言拒绝（源码检出形状可能不同，见 §2）。
 2. **用户层 preset 编辑会覆盖本 bundle 的修正**：安装前在 Web 编辑器保存过 preset 时，profile 的 `cordis.patch.yml` 会有 `preset-*` 行按 id 整份覆盖 `config.plugins`（用户层最后生效），可能把 `tool-pwsh` 又开回来。排障：删掉 profile 里的这些 preset 行，或安装后重新保存 preset。README §9 给出步骤。
 3. **host `tool-bash` 常开依赖 scope 遮蔽语义**：tools 注册表只在同一 scope 内拒绝重名，agent-scope 的 preset `bash` 遮蔽 host 层同名行；此结论来自对 DSH tools registry 源码的核对，需在插入检查时确认模型目录里只有一个 `bash`。
 4. **用户自定义 preset 不覆盖**：`.agent-presets/` 下用户自建 preset（例如 router-standard）不在覆盖范围；这些 preset 若自带 shell 机制由用户自行处理。
@@ -345,3 +345,4 @@ DSH 的 subprocess collector（`@deepseek-ai/dsh-subprocess-local` 的 `OutputCo
 16. **终端输出编码动态纠正**：[完成代码/静态/真机冒烟] 新增 `src/encoding.ts`（BOM/UTF-16/二进制/严格 UTF-8/GBK 合理性判定 + UTF-8 重解码）与 `src/index.ts` 的结果投影：在同步 spawn 窗口捕获 subprocess handle，用 collector 的原始 snapshot 纠正前台 `result()` 与后台 `observed` 读取；每次调用、每路流独立动态检测，无静态配置。`tests/encoding.test.mjs` + `tests/executor.test.mjs` 覆盖 GBK 纠正；smoke 用真实 Cygwin 验证 GBK stdout、UTF-16 stderr、UTF-8+GBK 混合双流与后台 GBK。`check` 56/56 PASS、smoke 14/14 PASS。
 17. **升级 DSH 0.3.0-rc.2（patch 版本，preset 未变）**：[完成代码/静态/真机冒烟] rc.2 的 shipped preset 与 rc.1 逐字节相同（三份 sha256 不变），cordis 仍 4.2.0、schemastery 3.20.0；rc.2 的 `v0.3.0-rc.1` 升级指南只涉及 CUA bundle 移除，与本插件使用的服务面无关。处理：更新 `presets/source.json` 的版本/来源/日期、`package.json` 的 DSH dev/peer 精确改 `0.3.0-rc.2`、插件版本 `0.4.1`；重跑 `gen:patch`（仅版本行变化）；typecheck 通过、`check` 56/56 PASS、rc.2 依赖下 smoke custom/Cygwin 14/14 PASS。
 18. **升级 DSH 0.3.0-rc.3（patch 版本，preset 未变）**：[完成代码/静态/真机冒烟] rc.3 的 shipped preset 与 rc.1/rc.2 逐字节相同（三份 sha256 不变）；依赖变化为 cordis 4.2.0 → 4.2.1、schemastery 3.20.0 → 3.20.1；rc.3 的 `v0.3.0-rc.2` 升级指南只涉及 chat-tools、computer-use-skill、cua-default-enabled、cua-native-cleanup，与本插件使用的服务面无关。处理：更新 `presets/source.json` 的版本/来源/日期、`package.json` 的 DSH dev/peer 精确改 `0.3.0-rc.3`、cordis `4.2.1`、schemastery `3.20.1`、插件版本 `0.4.2`；重跑 `gen:patch`（仅版本行变化）；typecheck 通过、`check` 56/56 PASS、rc.3 依赖下 smoke custom/Cygwin 14/14 PASS。
+19. **升级 DSH 0.3.0-rc.4（patch 版本，preset 未变）**：[完成代码/静态/真机冒烟] rc.4 的 shipped preset 与 rc.1/rc.2/rc.3 逐字节相同（三份 sha256 不变）；cordis 仍 4.2.1、schemastery 3.20.1；rc.4 没有新增 `v0.3.0-rc.3` 升级指南条目，现有指南均不涉及本插件的服务面。处理：更新 `presets/source.json` 的版本/来源/日期、`package.json` 的 DSH dev/peer 精确改 `0.3.0-rc.4`、插件版本 `0.4.3`；重跑 `gen:patch`（仅版本行变化）；typecheck 通过、`check` 56/56 PASS、rc.4 依赖下 smoke custom/Cygwin 14/14 PASS。

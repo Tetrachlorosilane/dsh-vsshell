@@ -187,7 +187,7 @@ test('preset 覆盖恰好是 standard/ptc/cordis，且启用 tool-bash、禁用 
   }
 })
 
-test('preset 快照是目标版本（0.3.0-rc.3 安装）的特征内容（版本指纹，升级 DSH 时按 AGENTS.md §8 同步）', () => {
+test('preset 快照是目标版本（0.3.0-rc.4 安装）的特征内容（版本指纹，升级 DSH 时按 AGENTS.md §8 同步）', () => {
   // 0.3.0-rc.1 is a minor upgrade of the shipped presets: tool-office is
   // replaced by tool-document, standard/cordis gain tool-cordis, ptc switches
   // from tool-executor-ptc to tool-registry-ptc, tool-fs loses applyPatch, and
